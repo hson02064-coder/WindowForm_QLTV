@@ -133,39 +133,51 @@ SELECT
                 DataTable dt = new DataTable();
                 da.Fill(dt);
 
-                // Add computed columns: SoNgayTre (int) and Phat (int - VND)
-                if (!dt.Columns.Contains("SoNgayTre"))
-                    dt.Columns.Add("SoNgayTre", typeof(int));
+                // Add computed column Phat (int - VND) for display
                 if (!dt.Columns.Contains("Phat"))
                     dt.Columns.Add("Phat", typeof(int));
 
+                // Tính toán và hiển thị SoNgayTre và TienPhat từ database hoặc tính toán lại nếu NULL
                 foreach (DataRow row in dt.Rows)
                 {
                     DateTime ngayMuon = row["NgayMuon"] == DBNull.Value ? DateTime.MinValue : Convert.ToDateTime(row["NgayMuon"]);
                     DateTime? ngayTra = row["NgayTra"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(row["NgayTra"]);
 
-                    int daysOverdue = 0;
-                    if (ngayTra.HasValue)
+                    // Sử dụng giá trị từ database nếu có, nếu không thì tính toán lại
+                    int soNgayTre = 0;
+                    if (row["SoNgayTre"] != DBNull.Value && row["SoNgayTre"] != null)
                     {
-                        daysOverdue = (int)(ngayTra.Value.Date - ngayMuon.Date).TotalDays;
+                        soNgayTre = Convert.ToInt32(row["SoNgayTre"]);
                     }
                     else
                     {
-                        // If not returned yet, compute against today
-                        daysOverdue = (int)(DateTime.Now.Date - ngayMuon.Date).TotalDays;
+                        // Tính toán lại nếu giá trị NULL
+                        if (ngayTra.HasValue)
+                        {
+                            soNgayTre = (int)(ngayTra.Value.Date - ngayMuon.Date).TotalDays;
+                        }
+                        else
+                        {
+                            // If not returned yet, compute against today
+                            soNgayTre = (int)(DateTime.Now.Date - ngayMuon.Date).TotalDays;
+                        }
+                        if (soNgayTre < 0) soNgayTre = 0;
                     }
 
-                    // If negative (returned before borrow date or same day), treat as 0
-                    if (daysOverdue < 0) daysOverdue = 0;
+                    // Sử dụng giá trị TienPhat từ database nếu có, nếu không thì tính toán lại
+                    decimal tienPhat = 0;
+                    if (row["TienPhat"] != DBNull.Value && row["TienPhat"] != null)
+                    {
+                        tienPhat = Convert.ToDecimal(row["TienPhat"]);
+                    }
+                    else
+                    {
+                        // Tính toán lại nếu giá trị NULL
+                        tienPhat = ComputePenaltyByDays(soNgayTre);
+                    }
 
-                    // Store days since borrow (will be used to determine overdue range)
-                    row["SoNgayTre"] = daysOverdue;
-
-                    // Compute penalty according to rules:
-                    // 1-5 days => 30_000
-                    // 6-10 days => 50_000
-                    // other => 0 (adjust business rules here if needed)
-                    row["Phat"] = ComputePenaltyByDays(daysOverdue);
+                    // Hiển thị trong cột Phat (int) cho DataGridView
+                    row["Phat"] = (int)tienPhat;
                 }
 
                 dataGridView1.DataSource = dt;
@@ -195,7 +207,7 @@ SELECT
         }
 
         // Helper: compute penalty amount by days overdue
-        private int ComputePenaltyByDays(int days)
+        private decimal ComputePenaltyByDays(int days)
         {
             if (days >= 1 && days <= 15) return 30000;
             if (days >= 15 && days <= 30) return 50000;
@@ -318,6 +330,27 @@ SELECT
                 return;
             }
 
+            // Tính toán SoNgayTre và TienPhat
+            DateTime ngayMuon = dtMuon.Value;
+            DateTime? ngayTra = null;
+            if (dtTra.Enabled && dtTra.Value != DateTime.MinValue)
+            {
+                ngayTra = dtTra.Value;
+            }
+
+            int soNgayTre = 0;
+            if (ngayTra.HasValue)
+            {
+                soNgayTre = (int)(ngayTra.Value.Date - ngayMuon.Date).TotalDays;
+            }
+            else
+            {
+                soNgayTre = (int)(DateTime.Now.Date - ngayMuon.Date).TotalDays;
+            }
+            if (soNgayTre < 0) soNgayTre = 0;
+
+            decimal tienPhat = ComputePenaltyByDays(soNgayTre);
+
             using (SqlConnection conn = GetConn())
             {
                 conn.Open();
@@ -328,7 +361,9 @@ SELECT
                         MaSach=@MaSach,
                         NgayMuon=@NgayMuon,
                         NgayTra=@NgayTra,
-                        TinhTrang=@TinhTrang
+                        TinhTrang=@TinhTrang,
+                        SoNgayTre=@SoNgayTre,
+                        TienPhat=@TienPhat
                       WHERE MaMT=@MaMT",
                     conn);
 
@@ -336,8 +371,15 @@ SELECT
                 cmd.Parameters.AddWithValue("@MaBD", cboBanDoc.SelectedValue);
                 cmd.Parameters.AddWithValue("@MaSach", cboSach.SelectedValue);
                 cmd.Parameters.AddWithValue("@NgayMuon", dtMuon.Value);
-                cmd.Parameters.AddWithValue("@NgayTra", dtTra.Value);
+                
+                if (dtTra.Enabled == false || dtTra.Value == DateTime.MinValue)
+                    cmd.Parameters.AddWithValue("@NgayTra", DBNull.Value);
+                else
+                    cmd.Parameters.AddWithValue("@NgayTra", dtTra.Value);
+                
                 cmd.Parameters.AddWithValue("@TinhTrang", txtTinhTrang.Text);
+                cmd.Parameters.AddWithValue("@SoNgayTre", soNgayTre);
+                cmd.Parameters.AddWithValue("@TienPhat", tienPhat);
 
                 cmd.ExecuteNonQuery();
             }
@@ -350,13 +392,34 @@ SELECT
         {
             try
             {
+                // Tính toán SoNgayTre và TienPhat
+                DateTime ngayMuon = dtMuon.Value;
+                DateTime? ngayTra = null;
+                if (dtTra.Enabled && dtTra.Value != DateTime.MinValue)
+                {
+                    ngayTra = dtTra.Value;
+                }
+
+                int soNgayTre = 0;
+                if (ngayTra.HasValue)
+                {
+                    soNgayTre = (int)(ngayTra.Value.Date - ngayMuon.Date).TotalDays;
+                }
+                else
+                {
+                    soNgayTre = (int)(DateTime.Now.Date - ngayMuon.Date).TotalDays;
+                }
+                if (soNgayTre < 0) soNgayTre = 0;
+
+                decimal tienPhat = ComputePenaltyByDays(soNgayTre);
+
                 using (SqlConnection conn = GetConn())
                 {
                     conn.Open();
 
                     string sql = @"
-INSERT INTO MuonTra (MaBD, MaSach, NgayMuon, NgayTra, TinhTrang)
-VALUES (@MaBD, @MaSach, @NgayMuon, @NgayTra, @TinhTrang);
+INSERT INTO MuonTra (MaBD, MaSach, NgayMuon, NgayTra, TinhTrang, SoNgayTre, TienPhat)
+VALUES (@MaBD, @MaSach, @NgayMuon, @NgayTra, @TinhTrang, @SoNgayTre, @TienPhat);
 SELECT CAST(SCOPE_IDENTITY() AS INT);";
 
                     using (SqlCommand cmd = new SqlCommand(sql, conn))
@@ -372,6 +435,10 @@ SELECT CAST(SCOPE_IDENTITY() AS INT);";
                             cmd.Parameters.Add("@NgayTra", System.Data.SqlDbType.DateTime).Value = dtTra.Value;
 
                         cmd.Parameters.Add("@TinhTrang", System.Data.SqlDbType.NVarChar, 300).Value = txtTinhTrang.Text ?? string.Empty;
+                        cmd.Parameters.Add("@SoNgayTre", System.Data.SqlDbType.Int).Value = soNgayTre;
+                        cmd.Parameters.Add("@TienPhat", System.Data.SqlDbType.Decimal).Value = tienPhat;
+                        cmd.Parameters["@TienPhat"].Precision = 18;
+                        cmd.Parameters["@TienPhat"].Scale = 2;
 
                         object result = cmd.ExecuteScalar();
                         if (result != null && int.TryParse(result.ToString(), out int newMaMT))
