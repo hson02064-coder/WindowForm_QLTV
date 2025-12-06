@@ -76,6 +76,24 @@ BEGIN
         CONSTRAINT FK_MuonTra_BanDoc FOREIGN KEY (MaBD) REFERENCES dbo.BanDoc(MaBD),
         CONSTRAINT FK_MuonTra_Sach FOREIGN KEY (MaSach) REFERENCES dbo.Sach(MaSach)
     );
+END
+
+-- Thêm cột SoNgayTre nếu chưa tồn tại
+IF OBJECT_ID(N'dbo.MuonTra', 'U') IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.MuonTra') AND name = 'SoNgayTre')
+    BEGIN
+        ALTER TABLE dbo.MuonTra ADD SoNgayTre INT NULL;
+    END
+END
+
+-- Thêm cột TienPhat nếu chưa tồn tại
+IF OBJECT_ID(N'dbo.MuonTra', 'U') IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.MuonTra') AND name = 'TienPhat')
+    BEGIN
+        ALTER TABLE dbo.MuonTra ADD TienPhat DECIMAL(18,2) NULL;
+    END
 END";
                     using (var cmd = new SqlCommand(createTables, conn))
                     {
